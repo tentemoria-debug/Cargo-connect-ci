@@ -1,0 +1,595 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1" />
+<title>Cargo Connect CI</title>
+<meta name="description" content="Mets en relation ta marchandise avec le bon véhicule, partout en Côte d'Ivoire." />
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=Inter:wght@400;500;600&family=IBM+Plex+Mono:wght@500&display=swap" rel="stylesheet" />
+<script src="https://cdn.tailwindcss.com"></script>
+<script>
+  tailwind.config = {
+    theme: {
+      extend: {
+        colors: {
+          nuit: { 950:'#0A0E17', 900:'#0F1524', 800:'#161D30', 700:'#212B45', 600:'#334063' },
+          cargo:{ 400:'#FFA35C', 500:'#FF8A34', 600:'#E5701A' },
+          route:{ 400:'#4DE8D4', 500:'#2DD4BF' },
+          brume:{ 200:'#EDEFF5', 400:'#B4BBCC', 500:'#8B93A7' },
+        },
+        fontFamily: {
+          display: ['"Space Grotesk"','sans-serif'],
+          body: ['"Inter"','sans-serif'],
+          mono: ['"IBM Plex Mono"','monospace'],
+        },
+      },
+    },
+  };
+</script>
+<style>
+  body { background:#0A0E17; }
+  .route-line { background-image: linear-gradient(to right, #334063 50%, transparent 50%); background-size: 8px 2px; background-repeat: repeat-x; background-position: center; }
+  ::-webkit-scrollbar { width: 8px; height: 8px; }
+  ::-webkit-scrollbar-thumb { background: #212B45; border-radius: 8px; }
+</style>
+</head>
+<body class="bg-nuit-950 text-brume-200 font-body antialiased">
+
+<div id="app"></div>
+
+<script>
+/* ============================================================
+   CARGO CONNECT CI — application mobile en un seul fichier
+   Se connecte à l'API backend NestJS (voir dossier /backend).
+   Aucune installation nécessaire : ouvre ce fichier, configure
+   l'URL de ton API dans "Paramètres", et c'est prêt.
+   ============================================================ */
+
+const LIBELLES_VEHICULES = {
+  MOTO: 'Moto', TRICYCLE: 'Tricycle', PICKUP: 'Pickup', FOURGONNETTE: 'Fourgonnette',
+  CAMIONNETTE: 'Camionnette', CAMION_LEGER: 'Camion léger', CAMION_5T: 'Camion 5 tonnes',
+  CAMION_10T: 'Camion 10 tonnes', SEMI_REMORQUE: 'Semi-remorque', PORTE_CONTENEUR: 'Porte-conteneur',
+  BENNE: 'Benne', GRUE: 'Grue', CITERNE: 'Citerne', PLATEAU: 'Plateau',
+  VOITURE_PARTICULIERE: 'Voiture particulière',
+};
+
+const LIBELLES_STATUT_DEMANDE = { OUVERTE:'Ouverte', ASSIGNEE:'Chauffeur choisi', TERMINEE:'Terminée', ANNULEE:'Annulée' };
+const STYLES_STATUT_DEMANDE = {
+  OUVERTE:'bg-cargo-500/15 text-cargo-400', ASSIGNEE:'bg-route-500/15 text-route-400',
+  TERMINEE:'bg-brume-500/15 text-brume-400', ANNULEE:'bg-red-500/15 text-red-400',
+};
+const LIBELLES_STATUT_OFFRE = { EN_ATTENTE:'En attente', ACCEPTEE:'Acceptée', REFUSEE:'Refusée' };
+const STYLES_STATUT_OFFRE = {
+  EN_ATTENTE:'bg-cargo-500/15 text-cargo-400', ACCEPTEE:'bg-route-500/15 text-route-400', REFUSEE:'bg-red-500/15 text-red-400',
+};
+
+const BTN_PRIMARY = "inline-flex items-center justify-center rounded-lg bg-cargo-500 px-4 py-2.5 font-medium text-nuit-950 transition-colors hover:bg-cargo-400 disabled:opacity-50 disabled:cursor-not-allowed";
+const BTN_SECONDARY = "inline-flex items-center justify-center rounded-lg border border-nuit-600 bg-nuit-800 px-4 py-2.5 font-medium text-brume-200 transition-colors hover:bg-nuit-700 disabled:opacity-50 disabled:cursor-not-allowed";
+const INPUT = "w-full rounded-lg border border-nuit-600 bg-nuit-900 px-3.5 py-2.5 text-brume-200 placeholder:text-brume-500 focus:border-cargo-500 focus:outline-none";
+const LABEL = "mb-1.5 block text-sm font-medium text-brume-400";
+const CARD = "rounded-xl border border-nuit-700 bg-nuit-800/60";
+
+/* ---------- État de l'application (persisté dans localStorage) ---------- */
+const APP = {
+  apiUrl: localStorage.getItem('ccci_api_url') || '',
+  token: localStorage.getItem('ccci_token') || null,
+  user: JSON.parse(localStorage.getItem('ccci_user') || 'null'),
+};
+
+function seConnecter(token, user) {
+  APP.token = token; APP.user = user;
+  localStorage.setItem('ccci_token', token);
+  localStorage.setItem('ccci_user', JSON.stringify(user));
+}
+function seDeconnecter() {
+  APP.token = null; APP.user = null;
+  localStorage.removeItem('ccci_token'); localStorage.removeItem('ccci_user');
+  location.hash = '#/connexion';
+}
+function definirApiUrl(url) {
+  APP.apiUrl = url.trim().replace(/\/$/, '');
+  localStorage.setItem('ccci_api_url', APP.apiUrl);
+}
+
+/* ---------- Appels API ---------- */
+async function apiFetch(chemin, options = {}) {
+  if (!APP.apiUrl) {
+    throw new Error("Configure d'abord l'URL de ton serveur dans Paramètres.");
+  }
+  const headers = { 'Content-Type': 'application/json', ...(options.headers || {}) };
+  if (APP.token) headers['Authorization'] = `Bearer ${APP.token}`;
+
+  let res;
+  try {
+    res = await fetch(APP.apiUrl + chemin, { ...options, headers });
+  } catch (e) {
+    throw new Error("Impossible de joindre le serveur. Vérifie l'URL dans Paramètres et ta connexion internet.");
+  }
+
+  if (res.status === 401) {
+    seDeconnecter();
+    throw new Error('Session expirée, reconnecte-toi.');
+  }
+
+  let data = null;
+  try { data = await res.json(); } catch (e) {}
+
+  if (!res.ok) {
+    const msg = Array.isArray(data?.message) ? data.message[0] : (data?.message || 'Une erreur est survenue.');
+    throw new Error(msg);
+  }
+  return data;
+}
+
+/* ---------- Aides d'affichage ---------- */
+function formaterFcfa(n) { return Number(n).toLocaleString('fr-FR') + ' FCFA'; }
+function formaterDate(iso) { return new Date(iso).toLocaleDateString('fr-FR'); }
+
+function trajetLine(depart, destination) {
+  return `
+    <div class="flex items-center gap-2.5">
+      <div class="flex min-w-0 flex-1 items-center gap-1.5">
+        <span class="shrink-0 text-cargo-500">📍</span>
+        <span class="truncate text-sm font-medium text-brume-200">${escapeHtml(depart)}</span>
+      </div>
+      <div class="route-line h-px w-8 shrink-0 sm:w-14"></div>
+      <div class="flex min-w-0 flex-1 items-center justify-end gap-1.5 text-right">
+        <span class="truncate text-sm font-medium text-brume-200">${escapeHtml(destination)}</span>
+        <span class="shrink-0 text-route-500">🏁</span>
+      </div>
+    </div>`;
+}
+function badgeDemande(status) { return `<span class="rounded-full px-2.5 py-1 text-xs font-medium ${STYLES_STATUT_DEMANDE[status]}">${LIBELLES_STATUT_DEMANDE[status]}</span>`; }
+function badgeOffre(status) { return `<span class="rounded-full px-2.5 py-1 text-xs font-medium ${STYLES_STATUT_OFFRE[status]}">${LIBELLES_STATUT_OFFRE[status]}</span>`; }
+function escapeHtml(str) { const d = document.createElement('div'); d.innerText = str ?? ''; return d.innerHTML; }
+function optionsVehicules(selectionne) {
+  return Object.entries(LIBELLES_VEHICULES).map(([v, l]) =>
+    `<option value="${v}" ${v === selectionne ? 'selected' : ''}>${l}</option>`).join('');
+}
+
+/* ---------- Coquille commune (navbar + contenu) ---------- */
+function shell(contenu) {
+  const user = APP.user;
+  let liensNav = '';
+  if (!user) {
+    liensNav = `
+      <a href="#/connexion" class="text-sm font-medium text-brume-400 hover:text-brume-200">Connexion</a>
+      <a href="#/inscription" class="${BTN_PRIMARY} text-sm">Créer un compte</a>`;
+  } else if (user.role === 'CLIENT') {
+    liensNav = `
+      <a href="#/client" class="text-sm font-medium text-brume-400 hover:text-brume-200">Mes demandes</a>
+      <a href="#/client/nouvelle" class="${BTN_PRIMARY} text-sm">Nouvelle demande</a>
+      <button onclick="seDeconnecter()" class="${BTN_SECONDARY} text-sm">Déconnexion</button>`;
+  } else {
+    liensNav = `
+      <a href="#/chauffeur" class="text-sm font-medium text-brume-400 hover:text-brume-200">Demandes ouvertes</a>
+      <a href="#/chauffeur/offres" class="text-sm font-medium text-brume-400 hover:text-brume-200">Mes offres</a>
+      <button onclick="seDeconnecter()" class="${BTN_SECONDARY} text-sm">Déconnexion</button>`;
+  }
+
+  return `
+    <header class="sticky top-0 z-20 border-b border-nuit-700 bg-nuit-950/90 backdrop-blur">
+      <div class="mx-auto flex max-w-3xl items-center justify-between px-4 py-3.5">
+        <a href="#/" class="flex items-center gap-2">
+          <span class="flex h-8 w-8 items-center justify-center rounded-md bg-cargo-500 font-display text-sm font-bold text-nuit-950">CC</span>
+          <span class="font-display text-lg font-semibold">Cargo Connect <span class="text-cargo-500">CI</span></span>
+        </a>
+        <nav class="flex flex-wrap items-center justify-end gap-3">
+          ${liensNav}
+          <a href="#/parametres" title="Paramètres" class="text-brume-500 hover:text-brume-300">⚙️</a>
+        </nav>
+      </div>
+    </header>
+    <main class="min-h-[calc(100vh-64px)]">${contenu}</main>`;
+}
+
+function pageErreur(message) {
+  return `<div class="mx-auto max-w-md px-4 py-10 text-center">
+    <p class="rounded-lg bg-red-500/10 px-3 py-2 text-sm text-red-400">${escapeHtml(message)}</p>
+  </div>`;
+}
+
+/* ---------- Vues ---------- */
+function viewHome() {
+  const user = APP.user;
+  let cta = `
+    <div class="mt-8 flex flex-col justify-center gap-3 sm:flex-row">
+      <a href="#/inscription" class="${BTN_PRIMARY}">📦 J'ai une marchandise</a>
+      <a href="#/inscription" class="${BTN_SECONDARY}">🚚 Je suis chauffeur</a>
+    </div>`;
+  if (user?.role === 'CLIENT') cta = `<div class="mt-8"><a href="#/client/nouvelle" class="${BTN_PRIMARY}">Publier une demande de transport</a></div>`;
+  if (user?.role === 'CHAUFFEUR') cta = `<div class="mt-8"><a href="#/chauffeur" class="${BTN_PRIMARY}">Voir les demandes ouvertes</a></div>`;
+
+  return `
+    <div class="mx-auto max-w-4xl px-4 py-16 text-center sm:py-24">
+      <p class="mb-3 font-mono text-xs uppercase tracking-widest text-cargo-500">Transport de marchandises · Côte d'Ivoire</p>
+      <h1 class="mx-auto max-w-2xl text-4xl font-semibold leading-tight sm:text-5xl font-display">Ta marchandise. Le bon véhicule. Le bon prix.</h1>
+      <p class="mx-auto mt-4 max-w-xl text-brume-400">Publie ta demande de transport, reçois des offres de chauffeurs autour de toi, et choisis celle qui te convient.</p>
+      ${cta}
+    </div>`;
+}
+
+function viewParametres() {
+  return `
+    <div class="mx-auto max-w-md px-4 py-10">
+      <h1 class="mb-1 text-2xl font-semibold font-display">Paramètres</h1>
+      <p class="mb-6 text-sm text-brume-500">Renseigne l'adresse de ton serveur backend (Railway, Render, ou autre). Cette adresse est enregistrée sur cet appareil uniquement.</p>
+      <form id="form-params" class="${CARD} space-y-4 p-6">
+        <div id="erreur-params"></div>
+        <div>
+          <label class="${LABEL}">URL de l'API</label>
+          <input class="${INPUT} font-mono text-sm" id="input-api-url" placeholder="https://ton-backend.up.railway.app/api" value="${escapeHtml(APP.apiUrl)}" required />
+          <p class="mt-1.5 text-xs text-brume-500">Termine bien par <span class="font-mono">/api</span></p>
+        </div>
+        <button type="submit" class="${BTN_PRIMARY} w-full">Enregistrer</button>
+      </form>
+    </div>`;
+}
+function attacherParametres() {
+  document.getElementById('form-params')?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const url = document.getElementById('input-api-url').value;
+    if (!/^https?:\/\/.+/.test(url)) {
+      document.getElementById('erreur-params').innerHTML = pageErreurInline("L'URL doit commencer par http:// ou https://");
+      return;
+    }
+    definirApiUrl(url);
+    document.getElementById('erreur-params').innerHTML = `<p class="rounded-lg bg-route-500/10 px-3 py-2 text-sm text-route-400 mb-2">Enregistré ✓</p>`;
+  });
+}
+function pageErreurInline(msg) { return `<p class="rounded-lg bg-red-500/10 px-3 py-2 text-sm text-red-400 mb-2">${escapeHtml(msg)}</p>`; }
+
+function viewLogin() {
+  return `
+    <div class="mx-auto flex min-h-[75vh] max-w-md flex-col justify-center px-4">
+      <h1 class="mb-1 text-2xl font-semibold font-display">Content de te revoir</h1>
+      <p class="mb-6 text-sm text-brume-500">Connecte-toi pour accéder à ton espace.</p>
+      <form id="form-login" class="${CARD} space-y-4 p-6">
+        <div id="erreur-login"></div>
+        <div>
+          <label class="${LABEL}">Numéro de téléphone</label>
+          <input class="${INPUT}" type="tel" id="login-telephone" required placeholder="Ex : 0700000000" />
+        </div>
+        <div>
+          <label class="${LABEL}">Mot de passe</label>
+          <input class="${INPUT}" type="password" id="login-motdepasse" required />
+        </div>
+        <button type="submit" class="${BTN_PRIMARY} w-full">Se connecter</button>
+      </form>
+      <p class="mt-4 text-center text-sm text-brume-500">Pas encore de compte ? <a href="#/inscription" class="font-medium text-cargo-500 hover:underline">Crée-en un</a></p>
+    </div>`;
+}
+function attacherLogin() {
+  document.getElementById('form-login')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const boite = document.getElementById('erreur-login');
+    boite.innerHTML = '';
+    const telephone = document.getElementById('login-telephone').value;
+    const motDePasse = document.getElementById('login-motdepasse').value;
+    try {
+      const data = await apiFetch('/auth/login', { method: 'POST', body: JSON.stringify({ telephone, motDePasse }) });
+      seConnecter(data.token, data.user);
+      location.hash = data.user.role === 'CLIENT' ? '#/client' : '#/chauffeur';
+    } catch (err) { boite.innerHTML = pageErreurInline(err.message); }
+  });
+}
+
+function viewRegister() {
+  return `
+    <div class="mx-auto flex min-h-[75vh] max-w-md flex-col justify-center px-4 py-10">
+      <h1 class="mb-1 text-2xl font-semibold font-display">Crée ton compte</h1>
+      <p class="mb-6 text-sm text-brume-500">Rejoins Cargo Connect CI en tant que :</p>
+      <div class="mb-6 grid grid-cols-2 gap-3">
+        <button type="button" id="btn-role-client" class="rounded-lg border px-4 py-3 text-sm font-medium border-cargo-500 bg-cargo-500/10 text-cargo-400">J'ai une marchandise</button>
+        <button type="button" id="btn-role-chauffeur" class="rounded-lg border px-4 py-3 text-sm font-medium border-nuit-600 text-brume-400">Je suis chauffeur</button>
+      </div>
+      <form id="form-register" class="${CARD} space-y-4 p-6">
+        <input type="hidden" id="reg-role" value="CLIENT" />
+        <div id="erreur-register"></div>
+        <div>
+          <label class="${LABEL}">Nom complet</label>
+          <input class="${INPUT}" id="reg-nom" required />
+        </div>
+        <div>
+          <label class="${LABEL}">Numéro de téléphone</label>
+          <input class="${INPUT}" type="tel" id="reg-telephone" required placeholder="Ex : 0700000000" />
+        </div>
+        <div>
+          <label class="${LABEL}">Email (optionnel)</label>
+          <input class="${INPUT}" type="email" id="reg-email" />
+        </div>
+        <div id="bloc-vehicule" class="hidden">
+          <label class="${LABEL}">Type de véhicule</label>
+          <select class="${INPUT}" id="reg-vehicule">
+            <option value="">Choisis ton véhicule</option>
+            ${optionsVehicules()}
+          </select>
+        </div>
+        <div>
+          <label class="${LABEL}">Mot de passe</label>
+          <input class="${INPUT}" type="password" id="reg-motdepasse" minlength="6" required />
+        </div>
+        <button type="submit" class="${BTN_PRIMARY} w-full">Créer mon compte</button>
+      </form>
+      <p class="mt-4 text-center text-sm text-brume-500">Déjà inscrit ? <a href="#/connexion" class="font-medium text-cargo-500 hover:underline">Connecte-toi</a></p>
+    </div>`;
+}
+function attacherRegister() {
+  const btnClient = document.getElementById('btn-role-client');
+  const btnChauffeur = document.getElementById('btn-role-chauffeur');
+  const roleInput = document.getElementById('reg-role');
+  const blocVehicule = document.getElementById('bloc-vehicule');
+
+  function choisirRole(role) {
+    roleInput.value = role;
+    const actif = 'border-cargo-500 bg-cargo-500/10 text-cargo-400';
+    const inactif = 'border-nuit-600 text-brume-400';
+    btnClient.className = `rounded-lg border px-4 py-3 text-sm font-medium ${role === 'CLIENT' ? actif : inactif}`;
+    btnChauffeur.className = `rounded-lg border px-4 py-3 text-sm font-medium ${role === 'CHAUFFEUR' ? actif : inactif}`;
+    blocVehicule.classList.toggle('hidden', role !== 'CHAUFFEUR');
+  }
+  btnClient.addEventListener('click', () => choisirRole('CLIENT'));
+  btnChauffeur.addEventListener('click', () => choisirRole('CHAUFFEUR'));
+
+  document.getElementById('form-register').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const boite = document.getElementById('erreur-register');
+    boite.innerHTML = '';
+    const role = roleInput.value;
+    const typeVehicule = document.getElementById('reg-vehicule').value;
+    if (role === 'CHAUFFEUR' && !typeVehicule) {
+      boite.innerHTML = pageErreurInline('Choisis le type de véhicule que tu utilises');
+      return;
+    }
+    const payload = {
+      role,
+      nom: document.getElementById('reg-nom').value,
+      telephone: document.getElementById('reg-telephone').value,
+      email: document.getElementById('reg-email').value || undefined,
+      motDePasse: document.getElementById('reg-motdepasse').value,
+      typeVehicule: role === 'CHAUFFEUR' ? typeVehicule : undefined,
+    };
+    try {
+      const data = await apiFetch('/auth/register', { method: 'POST', body: JSON.stringify(payload) });
+      seConnecter(data.token, data.user);
+      location.hash = role === 'CLIENT' ? '#/client' : '#/chauffeur';
+    } catch (err) { boite.innerHTML = pageErreurInline(err.message); }
+  });
+}
+
+async function viewClientDashboard() {
+  let demandes = [];
+  let erreur = '';
+  try { demandes = await apiFetch('/requests/mes-demandes'); }
+  catch (e) { erreur = e.message; }
+
+  const listeHtml = demandes.length === 0 ? `
+    <div class="${CARD} flex flex-col items-center gap-3 p-10 text-center">
+      <p class="text-brume-400">Tu n'as encore publié aucune demande.</p>
+      <a href="#/client/nouvelle" class="${BTN_PRIMARY} text-sm">Publier ma première demande</a>
+    </div>` : demandes.map((d) => `
+    <div class="${CARD} p-5" data-demande-id="${d.id}">
+      <div class="mb-3 flex items-start justify-between gap-3">
+        ${trajetLine(d.depart, d.destination)}
+        ${badgeDemande(d.status)}
+      </div>
+      <p class="mb-3 text-sm text-brume-400">${escapeHtml(d.description)}</p>
+      <div class="mb-4 flex flex-wrap gap-4 font-mono text-xs text-brume-500">
+        <span>⚖️ ${d.poidsKg} kg</span>
+        <span>💰 ${formaterFcfa(d.budgetPropose)}</span>
+        <span>🗓️ ${formaterDate(d.date)} à ${d.heure}</span>
+      </div>
+      ${d.status === 'OUVERTE' ? `<button class="${BTN_SECONDARY} mb-4 text-xs" onclick="annulerDemande('${d.id}')">Annuler cette demande</button>` : ''}
+      <div class="border-t border-nuit-700 pt-4">
+        <p class="mb-2 text-xs font-medium uppercase tracking-wide text-brume-500">Offres reçues (${d.offres?.length ?? 0})</p>
+        ${!d.offres?.length ? '<p class="text-sm text-brume-500">Aucune offre pour le moment.</p>' : d.offres.map((o) => `
+          <div class="mb-2 flex items-center justify-between rounded-lg bg-nuit-900 px-3.5 py-3">
+            <div>
+              <p class="text-sm font-medium text-brume-200">${escapeHtml(o.chauffeur?.nom || '')} · ${LIBELLES_VEHICULES[o.chauffeur?.typeVehicule] || ''}</p>
+              <p class="font-mono text-sm text-cargo-500">${formaterFcfa(o.prixPropose)}</p>
+              ${o.message ? `<p class="mt-1 text-xs text-brume-500">${escapeHtml(o.message)}</p>` : ''}
+            </div>
+            <div class="flex items-center gap-2">
+              ${badgeOffre(o.status)}
+              ${d.status === 'OUVERTE' && o.status === 'EN_ATTENTE' ? `<button class="${BTN_PRIMARY} text-xs" onclick="accepterOffre('${o.id}')">Accepter</button>` : ''}
+            </div>
+          </div>`).join('')}
+      </div>
+    </div>`).join('');
+
+  return `
+    <div class="mx-auto max-w-3xl px-4 py-10">
+      <div class="mb-6 flex items-center justify-between">
+        <h1 class="text-2xl font-semibold font-display">Mes demandes</h1>
+        <a href="#/client/nouvelle" class="${BTN_PRIMARY} text-sm">+ Nouvelle demande</a>
+      </div>
+      ${erreur ? pageErreurInline(erreur) : ''}
+      <div class="space-y-4">${listeHtml}</div>
+    </div>`;
+}
+window.annulerDemande = async function (id) {
+  try { await apiFetch(`/requests/${id}/annuler`, { method: 'PATCH' }); router(); }
+  catch (e) { alert(e.message); }
+};
+window.accepterOffre = async function (id) {
+  try { await apiFetch(`/offers/${id}/accepter`, { method: 'PATCH' }); router(); }
+  catch (e) { alert(e.message); }
+};
+
+function viewNouvelleDemande() {
+  return `
+    <div class="mx-auto max-w-xl px-4 py-10">
+      <h1 class="mb-1 text-2xl font-semibold font-display">Nouvelle demande de transport</h1>
+      <p class="mb-6 text-sm text-brume-500">Décris ta marchandise et ton budget.</p>
+      <form id="form-demande" class="${CARD} space-y-4 p-6">
+        <div id="erreur-demande"></div>
+        <div class="grid grid-cols-2 gap-4">
+          <div><label class="${LABEL}">Départ</label><input class="${INPUT}" id="d-depart" required placeholder="Ex : Cocody" /></div>
+          <div><label class="${LABEL}">Destination</label><input class="${INPUT}" id="d-destination" required placeholder="Ex : Yamoussoukro" /></div>
+        </div>
+        <div class="grid grid-cols-2 gap-4">
+          <div><label class="${LABEL}">Date</label><input class="${INPUT}" type="date" id="d-date" required /></div>
+          <div><label class="${LABEL}">Heure</label><input class="${INPUT}" type="time" id="d-heure" required /></div>
+        </div>
+        <div><label class="${LABEL}">Description de la marchandise</label><textarea class="${INPUT}" id="d-description" rows="3" required placeholder="Ex : 20 sacs de riz de 50kg"></textarea></div>
+        <div class="grid grid-cols-2 gap-4">
+          <div><label class="${LABEL}">Poids (kg)</label><input class="${INPUT}" type="number" min="1" step="0.1" id="d-poids" required /></div>
+          <div><label class="${LABEL}">Volume (m³, optionnel)</label><input class="${INPUT}" type="number" min="0" step="0.1" id="d-volume" /></div>
+        </div>
+        <div class="grid grid-cols-2 gap-4">
+          <div><label class="${LABEL}">Budget proposé (FCFA)</label><input class="${INPUT}" type="number" min="500" step="100" id="d-budget" required /></div>
+          <div><label class="${LABEL}">Ton téléphone</label><input class="${INPUT}" type="tel" id="d-telephone" required /></div>
+        </div>
+        <button type="submit" class="${BTN_PRIMARY} w-full">Publier la demande</button>
+      </form>
+    </div>`;
+}
+function attacherNouvelleDemande() {
+  document.getElementById('form-demande')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const boite = document.getElementById('erreur-demande');
+    boite.innerHTML = '';
+    const payload = {
+      depart: document.getElementById('d-depart').value,
+      destination: document.getElementById('d-destination').value,
+      date: document.getElementById('d-date').value,
+      heure: document.getElementById('d-heure').value,
+      description: document.getElementById('d-description').value,
+      poidsKg: Number(document.getElementById('d-poids').value),
+      volumeM3: document.getElementById('d-volume').value ? Number(document.getElementById('d-volume').value) : undefined,
+      budgetPropose: Number(document.getElementById('d-budget').value),
+      telephone: document.getElementById('d-telephone').value,
+    };
+    try {
+      await apiFetch('/requests', { method: 'POST', body: JSON.stringify(payload) });
+      location.hash = '#/client';
+    } catch (err) { boite.innerHTML = pageErreurInline(err.message); }
+  });
+}
+
+async function viewDriverDashboard() {
+  let demandes = [];
+  let erreur = '';
+  try { demandes = await apiFetch('/requests/ouvertes'); }
+  catch (e) { erreur = e.message; }
+
+  const listeHtml = demandes.length === 0 ? `
+    <div class="${CARD} flex flex-col items-center gap-3 p-10 text-center">
+      <p class="text-brume-400">Aucune demande ouverte pour le moment. Reviens bientôt.</p>
+    </div>` : demandes.map((d) => `
+    <div class="${CARD} p-5">
+      <div class="mb-3">${trajetLine(d.depart, d.destination)}</div>
+      <p class="mb-3 text-sm text-brume-400">${escapeHtml(d.description)}</p>
+      <div class="mb-4 flex flex-wrap gap-4 font-mono text-xs text-brume-500">
+        <span>⚖️ ${d.poidsKg} kg</span>
+        <span>💰 Budget indicatif : ${formaterFcfa(d.budgetPropose)}</span>
+        <span>🗓️ ${formaterDate(d.date)} à ${d.heure}</span>
+        <span>${d._count?.offres ?? 0} offre(s) reçue(s)</span>
+      </div>
+      <button class="${BTN_PRIMARY} text-sm" onclick="ouvrirFormOffre('${d.id}')" id="btn-offre-${d.id}">Faire une offre</button>
+      <div id="form-offre-${d.id}" class="hidden mt-4 space-y-3 border-t border-nuit-700 pt-4">
+        <div><label class="${LABEL}">Ton prix (FCFA)</label><input class="${INPUT}" type="number" min="500" step="100" id="prix-${d.id}" /></div>
+        <div><label class="${LABEL}">Message (optionnel)</label><textarea class="${INPUT}" rows="2" id="message-${d.id}" placeholder="Ex : disponible dès maintenant"></textarea></div>
+        <div id="erreur-offre-${d.id}"></div>
+        <div class="flex gap-2">
+          <button class="${BTN_PRIMARY} text-sm" onclick="envoyerOffre('${d.id}')">Envoyer l'offre</button>
+          <button class="${BTN_SECONDARY} text-sm" onclick="document.getElementById('form-offre-${d.id}').classList.add('hidden'); document.getElementById('btn-offre-${d.id}').classList.remove('hidden')">Annuler</button>
+        </div>
+      </div>
+    </div>`).join('');
+
+  return `
+    <div class="mx-auto max-w-3xl px-4 py-10">
+      <h1 class="mb-1 text-2xl font-semibold font-display">Demandes ouvertes</h1>
+      <p class="mb-6 text-sm text-brume-500">Propose ton prix sur les demandes qui correspondent à ton véhicule.</p>
+      ${erreur ? pageErreurInline(erreur) : ''}
+      <div class="space-y-4">${listeHtml}</div>
+    </div>`;
+}
+window.ouvrirFormOffre = function (id) {
+  document.getElementById(`form-offre-${id}`).classList.remove('hidden');
+  document.getElementById(`btn-offre-${id}`).classList.add('hidden');
+};
+window.envoyerOffre = async function (id) {
+  const boite = document.getElementById(`erreur-offre-${id}`);
+  boite.innerHTML = '';
+  const prixPropose = Number(document.getElementById(`prix-${id}`).value);
+  const message = document.getElementById(`message-${id}`).value || undefined;
+  if (!prixPropose) { boite.innerHTML = pageErreurInline('Indique ton prix'); return; }
+  try {
+    await apiFetch(`/requests/${id}/offers`, { method: 'POST', body: JSON.stringify({ prixPropose, message }) });
+    router();
+  } catch (e) { boite.innerHTML = pageErreurInline(e.message); }
+};
+
+async function viewDriverOffers() {
+  let offres = [];
+  let erreur = '';
+  try { offres = await apiFetch('/mes-offres'); }
+  catch (e) { erreur = e.message; }
+
+  const listeHtml = offres.length === 0 ? `
+    <div class="${CARD} flex flex-col items-center gap-3 p-10 text-center">
+      <p class="text-brume-400">Tu n'as encore fait aucune offre.</p>
+    </div>` : offres.map((o) => `
+    <div class="${CARD} p-5">
+      <div class="mb-3 flex items-start justify-between gap-3">
+        ${o.request ? trajetLine(o.request.depart, o.request.destination) : ''}
+        ${badgeOffre(o.status)}
+      </div>
+      <p class="font-mono text-sm text-cargo-500">Ton offre : ${formaterFcfa(o.prixPropose)}</p>
+      ${o.message ? `<p class="mt-1 text-sm text-brume-500">${escapeHtml(o.message)}</p>` : ''}
+      ${o.status === 'ACCEPTEE' && o.request ? `<p class="mt-3 rounded-lg bg-route-500/10 px-3 py-2 text-sm text-route-400">Offre acceptée — contacte le client au ${escapeHtml(o.request.telephone)}</p>` : ''}
+    </div>`).join('');
+
+  return `
+    <div class="mx-auto max-w-3xl px-4 py-10">
+      <h1 class="mb-6 text-2xl font-semibold font-display">Mes offres</h1>
+      ${erreur ? pageErreurInline(erreur) : ''}
+      <div class="space-y-3">${listeHtml}</div>
+    </div>`;
+}
+
+/* ---------- Routeur ---------- */
+const ROUTES_PROTEGEES = { '#/client': 'CLIENT', '#/client/nouvelle': 'CLIENT', '#/chauffeur': 'CHAUFFEUR', '#/chauffeur/offres': 'CHAUFFEUR' };
+
+async function router() {
+  const hash = location.hash || '#/';
+  const roleRequis = ROUTES_PROTEGEES[hash];
+
+  if (roleRequis && !APP.user) { location.hash = '#/connexion'; return; }
+  if (roleRequis && APP.user.role !== roleRequis) { location.hash = '#/'; return; }
+
+  const app = document.getElementById('app');
+  app.innerHTML = shell('<p class="p-10 text-center text-brume-500">Chargement...</p>');
+
+  let contenu = '';
+  let apresRendu = null;
+
+  switch (hash) {
+    case '#/': contenu = viewHome(); break;
+    case '#/parametres': contenu = viewParametres(); apresRendu = attacherParametres; break;
+    case '#/connexion': contenu = viewLogin(); apresRendu = attacherLogin; break;
+    case '#/inscription': contenu = viewRegister(); apresRendu = attacherRegister; break;
+    case '#/client': contenu = await viewClientDashboard(); break;
+    case '#/client/nouvelle': contenu = viewNouvelleDemande(); apresRendu = attacherNouvelleDemande; break;
+    case '#/chauffeur': contenu = await viewDriverDashboard(); break;
+    case '#/chauffeur/offres': contenu = await viewDriverOffers(); break;
+    default: contenu = `<div class="p-10 text-center text-brume-500">Page introuvable</div>`;
+  }
+
+  app.innerHTML = shell(contenu);
+  if (apresRendu) apresRendu();
+}
+
+window.addEventListener('hashchange', router);
+window.addEventListener('DOMContentLoaded', () => {
+  if (!APP.apiUrl) { location.hash = '#/parametres'; }
+  else if (!location.hash) { location.hash = APP.user ? (APP.user.role === 'CLIENT' ? '#/client' : '#/chauffeur') : '#/'; }
+  router();
+});
+</script>
+</body>
+</html>
